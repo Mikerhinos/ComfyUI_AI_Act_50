@@ -3,6 +3,7 @@ import sys
 import re
 import time
 import json
+import base64
 import shutil
 import subprocess
 from pathlib import Path
@@ -32,7 +33,13 @@ except ImportError:
 
 def log_cyan(msg: str, is_error: bool = False):
     prefix = "[AI ACT NODE - ERREUR]" if is_error else "[AI ACT NODE]"
-    print(f"\033[96m{prefix} {msg}\033[0m", flush=True)
+    line = f"\033[96m{prefix} {msg}\033[0m"
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        # Console non UTF-8 (ex: cp1252) : on évite de faire crasher le node sur un log
+        enc = sys.stdout.encoding or "utf-8"
+        print(line.encode(enc, "backslashreplace").decode(enc), flush=True)
 
 
 def get_ffmpeg_cmd():
@@ -321,6 +328,52 @@ class UniversalAIActSaver:
     def sanitize_filename(self, filename):
         return re.sub(r'[\\/:*?"<>|]', '_', filename).strip()
 
+    def encode_prompt(self, prompt, extra_pnginfo):
+        """
+        Encode le prompt + workflow ComfyUI dans le même format que le nœud natif
+        "Save Image" de ComfyUI : un JSON {"prompt": ..., "workflow": ...}
+        encodé en base64, à placer dans le chunk tEXt 'parameters'.
+        """
+        prompt_prompt = {}
+        if isinstance(prompt, str):
+            try:
+                prompt_prompt = json.loads(prompt)
+            except Exception:
+                prompt_prompt = {"raw": prompt}
+        elif isinstance(prompt, dict):
+            prompt_prompt = prompt
+
+        payload = {
+            "prompt": prompt_prompt,
+            "workflow": extra_pnginfo if extra_pnginfo is not None else {},
+        }
+        try:
+            return base64.b64encode(json.dumps(payload, default=str).encode("utf-8")).decode("ascii")
+        except Exception as e_enc:
+            log_cyan(f"Erreur encodage métadonnées ComfyUI (parameters) : {e_enc}", is_error=True)
+            return ""
+
+    def build_comfyui_pnginfo(self, prompt, extra_pnginfo, metadata):
+        """
+        Ajoute les métadonnées prompt/workflow ComfyUI au PngInfo fourni,
+        exactement comme le nœud natif "Save Image" :
+        - chaque clé d'extra_pnginfo en chunk tEXt (valeur JSON),
+        - le chunk tEXt 'parameters' (base64 du JSON prompt+workflow).
+        """
+        if extra_pnginfo is None:
+            return
+        try:
+            for k, v in extra_pnginfo.items():
+                try:
+                    metadata.add_text(str(k), json.dumps(v, default=str))
+                except Exception:
+                    pass
+            parameters_b64 = self.encode_prompt(prompt, extra_pnginfo)
+            if parameters_b64:
+                metadata.add_text("parameters", parameters_b64)
+        except Exception as e_cp:
+            log_cyan(f"Erreur écriture métadonnées ComfyUI (parameters) : {e_cp}", is_error=True)
+
     def process(self, filename="AI_Act_OutputNNNN", author="AI Generator", title="AI Generated Media", ai_label="Généré par IA", save_path="", export_mode="Auto-détection", images=None, audio=None, fps=24.0, lyrics="", prompt=None, extra_pnginfo=None):
         
         dest_dir = save_path.strip() if save_path else get_default_downloads_dir()
@@ -382,6 +435,9 @@ class UniversalAIActSaver:
                 metadata.add_text("Comment", f"{ai_label} - EU AI Act Art. 50")
                 if lyrics:
                     metadata.add_text("Description", lyrics)
+
+                # --- Métadonnées prompt/workflow ComfyUI (identiques au nœud natif "Save Image") ---
+                self.build_comfyui_pnginfo(prompt, extra_pnginfo, metadata)
 
                 final_file_path = generate_numbered_filepath(dest_dir, clean_name, "png")
 
