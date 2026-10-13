@@ -314,7 +314,6 @@ class UniversalAIActSaver:
                 "images": ("IMAGE",),
                 "audio": ("AUDIO",),
                 "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 1.0}),
-                "lyrics": ("STRING", {"default": "", "multiline": True, "placeholder": "Texte ou paroles TTS..."}),
             },
             "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO"},
         }
